@@ -363,13 +363,18 @@ ones you leave out; <code>created_resources</code> reports what it made.</p>
 </code><button type="button">Copy</button></pre>
 
 <a id="streaming" class="tsd-anchor"></a><h3 class="tsd-anchor-link">Streaming<a href="#streaming" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3><p>The SDK provides two streaming patterns over the SSE <code>/runs/stream</code> endpoint:</p>
-<p><strong>Block until done</strong> — returns the run from the <code>done</code> event. If <code>timeoutMs</code>
-elapses first, it throws <code>SeclaiStreamingError</code>, whose <code>run</code> holds the latest
-snapshot: the <code>result</code> snapshot if one arrived, else the <code>init</code> snapshot. An
-abort through <code>signal</code> rethrows the abort error.</p>
+<p><strong>Block until done</strong> — returns the run from the <code>done</code> event. When the server
+sends an <code>error</code> event (the run's stream failed on the server) it throws
+<code>SeclaiStreamingError</code> with the server's error text in its message, and when the
+server sends a <code>timeout</code> event, or <code>timeoutMs</code> elapses first, it throws
+<code>SeclaiStreamingError</code> too. Its <code>run</code> holds the latest snapshot: the <code>result</code>
+snapshot if one arrived, else the <code>init</code> snapshot. An HTTP error status that
+arrives as <code>timeoutMs</code> elapses is thrown as itself, as <code>SeclaiAPIStatusError</code>.
+An abort through <code>signal</code> rethrows the abort error.</p>
 <p>By default, a stream that ends before <code>done</code> returns the latest snapshot when
-its status is not <code>pending</code>, so the run returned may not have finished: check
-<code>status</code> and <code>result_reported_at</code>. A stream that breaks throws the fetch error.
+its status is not <code>pending</code>, so the run returned may not have finished: check <code>status</code> and <code>result_reported_at</code>. A stream that breaks
+throws the fetch error, unless a <code>done</code> event, or with <code>returnOnResult</code> a <code>result</code>
+event, was read in full before it broke.
 Pass <code>throwOnIncomplete: true</code> to throw <code>SeclaiStreamingError</code>, with the snapshot
 in <code>run</code>, in both cases instead, and also when the server answers with plain
 JSON for a run that has not finished. It is recommended, and becomes the default in
@@ -383,7 +388,9 @@ the next major version:</p>
 </code><button type="button">Copy</button></pre>
 
 <p>When the server answers with plain JSON instead of an SSE stream,
-<code>runStreamingAgent</code> yields only a <code>done</code> event, so read the answer from it.</p>
+<code>runStreamingAgent</code> yields only a <code>done</code> event, so read the answer from it. The
+iterator yields the server's <code>error</code> and <code>timeout</code> events like any other, and
+leaving the loop early closes the response body.</p>
 <p>A <code>result</code> event carries the run's answer in <code>output</code> once <code>result_reported_at</code>
 is set. It comes before <code>done</code>, and for an agent that reports its result early it
 can arrive while later steps still run. Pass <code>returnOnResult: true</code> to
@@ -420,12 +427,21 @@ such events and does not send either key:</p>
 <code>result_reported_at</code> is set on <code>getAgentRun()</code>, <code>output</code> holds the answer. Pass
 <code>returnOnResult: true</code> to return as soon as a run has it set, the one
 <code>runAgent()</code> returns included. With <code>includeStepOutputs</code>, when that run would end
-the poll and <code>signal</code> is not aborted, it is fetched again at once, because the
-<code>runAgent()</code> response carries no step outputs; after an abort it comes back
-without step outputs. Such a run may still be in progress: its <code>status</code>
-is not terminal and the run can still fail, so check <code>result_reported_at</code>, not
-<code>status</code>. If <code>timeoutMs</code> elapses first, it throws <code>SeclaiStreamingError</code> with the
-latest run it has (the <code>runAgent()</code> response if no poll ran) in <code>run</code>.</p>
+the poll, it is fetched again at once, because the <code>runAgent()</code> response carries
+no step outputs; when <code>signal</code> aborts before that fetch answers (with a <code>fetch</code>
+that honours <code>signal</code>), the run comes back without step outputs. Such a run may still be in
+progress: its <code>status</code> is not terminal and the run can still fail, so check
+<code>result_reported_at</code>, not <code>status</code>. If <code>timeoutMs</code> elapses first, it throws
+<code>SeclaiStreamingError</code> with the latest run it has (the <code>runAgent()</code> response if
+no poll answered) in <code>run</code>. No poll is sent at or after the deadline: a wait
+that reaches it ends the call, so a <code>timeoutMs</code> no greater than <code>pollIntervalMs</code>
+sends no poll, and with a <code>fetch</code> that honours <code>signal</code> a poll in flight at the
+deadline is aborted. <code>timeoutMs</code> does not cut off the start request (the server
+may already have created the run) or the step-outputs fetch; only <code>signal</code> does.
+A request is not cut off while more than 2^31-1 ms remain.
+<code>signal</code> is passed to every request and to the wait between polls, and an abort
+throws <code>signal.reason</code>, as <code>signal.throwIfAborted()</code> does (an <code>AbortError</code> for a
+signal that has no <code>reason</code>), unless a run has already ended the poll.</p>
 <!-- sdksync:check -->
 <pre><code class="ts"><span class="hl-5">const</span><span class="hl-1"> </span><span class="hl-6">run</span><span class="hl-1"> = </span><span class="hl-3">await</span><span class="hl-1"> </span><span class="hl-4">client</span><span class="hl-1">.</span><span class="hl-0">runAgentAndPoll</span><span class="hl-1">(</span><span class="hl-2">&quot;agent_id&quot;</span><span class="hl-1">, { </span><span class="hl-4">input:</span><span class="hl-1"> </span><span class="hl-2">&quot;Hello&quot;</span><span class="hl-1"> }, { </span><span class="hl-4">returnOnResult:</span><span class="hl-1"> </span><span class="hl-5">true</span><span class="hl-1"> });</span><br/><span class="hl-3">if</span><span class="hl-1"> (</span><span class="hl-4">run</span><span class="hl-1">.</span><span class="hl-4">result_reported_at</span><span class="hl-1">) </span><span class="hl-4">console</span><span class="hl-1">.</span><span class="hl-0">log</span><span class="hl-1">(</span><span class="hl-4">run</span><span class="hl-1">.</span><span class="hl-4">output</span><span class="hl-1">);</span>
 </code><button type="button">Copy</button></pre>
