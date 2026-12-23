@@ -110,6 +110,18 @@ export type {
   GovernancePolicyRefResponse,
   AgentCallerApiResponse,
 
+  // Agent Versions
+  AgentVersionResponse,
+  AgentVersionPromotionResponse,
+  AgentVersionListResponse,
+  AgentVersionLedgerEntryResponse,
+  AgentVersionLedgerResponse,
+  AgentVersionPromoteResponse,
+  AgentVersionTagResponse,
+  VersionTagNameResponse,
+  VersionTagNameListResponse,
+  RunSettingsResponse,
+
   // Agent Email Triggers
   SetEmailTriggerConfigRequest,
   EmailTriggerConfigResponse,
