@@ -154,6 +154,11 @@ export type CreateAgentRequest = Omit<
  * the matching `max_*` field. The `set_*` flags and `apply_import_run_limits`
  * default to `false` on the server; the generated schema marks them required
  * only because they declare a default.
+ *
+ * `auto_promote` (server default `true`) and `expected_change_id` apply to what a
+ * version holds: the workflow in `agent_definition` and the `prompt_model_auto_*`
+ * settings. `auto_promote: false` saves those without making them live, and needs
+ * an `expected_change_id`. The other fields take effect at once either way.
  */
 export type UpdateAgentRequest = Omit<
   Partial<components["schemas"]["routers__api__agents__UpdateAgentRequest"]>,
@@ -168,11 +173,15 @@ export type UpdateAgentRequest = Omit<
 /**
  * Request body for updating an agent definition (steps, model, etc.).
  *
+ * `expected_change_id` is the `latest_change_id` that
+ * {@link Seclai.getAgentDefinition} returned. `auto_promote` defaults to `true`
+ * on the server: `false` saves the version without making it live.
+ *
  * `accepted_attachments` takes {@link AcceptedAttachmentSlotInput}, so a slot's
  * server-defaulted `min` can be omitted.
  */
 export type UpdateAgentDefinitionRequest = Omit<
-  components["schemas"]["UpdateAgentDefinitionRequest"],
+  WithServerDefaults<components["schemas"]["UpdateAgentDefinitionRequest"], "auto_promote">,
   "accepted_attachments"
 > & { accepted_attachments?: AcceptedAttachmentSlotInput[] | null };
 
@@ -193,9 +202,10 @@ export type AcceptedAttachmentSlotInput = Omit<AcceptedAttachmentSlot, "min"> & 
 /**
  * Request body for {@link Seclai.setAcceptedAttachments}: the full list of
  * accepted attachments, with each slot's server-defaulted `min` optional.
+ * `auto_promote: false` needs an `expected_change_id`.
  */
 export type SetAcceptedAttachmentsInput = Omit<
-  components["schemas"]["SetAcceptedAttachmentsRequest"],
+  WithServerDefaults<components["schemas"]["SetAcceptedAttachmentsRequest"], "auto_promote">,
   "accepted_attachments"
 > & { accepted_attachments: AcceptedAttachmentSlotInput[] | null };
 
@@ -232,6 +242,38 @@ export type GovernancePolicyRefResponse = components["schemas"]["routers__api__a
 /** A live agent that calls another agent via a `call_agent` step (blocks disabling the callee). */
 export type AgentCallerApiResponse = components["schemas"]["AgentCallerApiResponse"];
 
+// ─── Agent Versions ──────────────────────────────────────────────────────────
+
+/** One saved version of an agent. Pass its `id`, or one of its `tags`, as `version_id` to run it. */
+export type AgentVersionResponse = components["schemas"]["AgentVersionResponse"];
+
+/** How an agent's live version went live. */
+export type AgentVersionPromotionResponse = components["schemas"]["AgentVersionPromotionResponse"];
+
+/** A page of an agent's versions, newest first, with how the live one went live. */
+export type AgentVersionListResponse = components["schemas"]["AgentVersionListResponse"];
+
+/** One move of an agent's live version (`tag` is `null`) or of a version tag. */
+export type AgentVersionLedgerEntryResponse = components["schemas"]["AgentVersionLedgerEntryResponse"];
+
+/** A page of the moves of an agent's live version and version tags, newest first. */
+export type AgentVersionLedgerResponse = components["schemas"]["AgentVersionLedgerResponse"];
+
+/** The live and latest versions after a promotion, with `warnings` for what the live one leaves broken. */
+export type AgentVersionPromoteResponse = components["schemas"]["AgentVersionPromoteResponse"];
+
+/** Where a version tag is now and where it was before. */
+export type AgentVersionTagResponse = components["schemas"]["AgentVersionTagResponse"];
+
+/** A version tag name used on one of the account's agents. */
+export type VersionTagNameResponse = components["schemas"]["VersionTagNameResponse"];
+
+/** A page of the account's version tag names. */
+export type VersionTagNameListResponse = components["schemas"]["VersionTagNameListResponse"];
+
+/** The trigger, metadata, attachment, Slack and model-upgrade settings an agent version runs with. */
+export type RunSettingsResponse = components["schemas"]["RunSettingsResponse"];
+
 // ─── Agent Email Triggers ────────────────────────────────────────────────────
 
 /**
@@ -251,8 +293,13 @@ export type EmailTriggerConfigResponse = components["schemas"]["EmailTriggerConf
  *
  * Every field is optional, and an omitted field is left unchanged. `alias` is
  * the name people type after `/seclai` to run the agent.
+ *
+ * `auto_promote` and `expected_change_id` apply to what a version holds: `form`,
+ * `visibility`, `include_invoker_email` and `notify_failure_after_answer`.
+ * `auto_promote: false` saves those without making them live, and needs an
+ * `expected_change_id`. The other fields take effect at once either way.
  */
-export type SetSlackTriggerConfigRequest = components["schemas"]["SetSlackTriggerConfigApiRequest"] & {
+export type SetSlackTriggerConfigRequest = WithServerDefaults<components["schemas"]["SetSlackTriggerConfigApiRequest"], "auto_promote"> & {
   /**
    * @deprecated The API ignores `input`; use `alias` to choose the name people
    * type after `/seclai`. A run's input is the text after `/seclai <alias>`, or
@@ -284,9 +331,13 @@ export type MetadataKeyDeclarationInput = WithServerDefaults<MetadataKeyDeclarat
 
 /**
  * Request body for {@link Seclai.setMetadataKeys}: the whole declaration, which
- * replaces the trigger's current one.
+ * replaces the trigger's current one. `auto_promote: false` needs an
+ * `expected_change_id`.
  */
-export type SetMetadataKeysRequest = Omit<components["schemas"]["SetMetadataKeysRequest"], "metadata_keys"> & {
+export type SetMetadataKeysRequest = Omit<
+  WithServerDefaults<components["schemas"]["SetMetadataKeysRequest"], "auto_promote">,
+  "metadata_keys"
+> & {
   metadata_keys: MetadataKeyDeclarationInput[];
 };
 
@@ -1122,6 +1173,8 @@ export interface ListEvaluationResultsOptions extends ListOptions {
   timeFrom?: string;
   /** Latest result time, ISO 8601. */
   timeTo?: string;
+  /** Keep only rows from runs that started on this agent version: a version ID, not a tag. */
+  versionId?: string;
 }
 
 /** Filters for {@link Seclai.listAgentEvaluationResults}. */
@@ -1180,6 +1233,12 @@ export interface ListAlertsOptions extends ListOptions {
   timeFrom?: string;
   /** Latest alert time, ISO 8601. */
   timeTo?: string;
+  /**
+   * Keep only alerts about one run that started on this agent version (a version
+   * ID, not a tag), and consecutive-failure, error-rate and run-burst alerts that
+   * count only its runs. Some of the latter are left out of the unfiltered list.
+   */
+  versionId?: string;
 }
 
 /** Filters for {@link Seclai.listAlertConfigs}. */

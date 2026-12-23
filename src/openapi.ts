@@ -85,7 +85,7 @@ export interface paths {
          * Revoke an agent-email opt-out
          * @description Revoke an opt-out (opt the recipient back in to agent emails).
          *
-         *     Auth & scoping: requires `X-API-Key` header or OAuth Bearer token; the opt-out must belong to the key's account.
+         *     Auth & scoping: requires `X-API-Key` header or OAuth Bearer token; the opt-out must belong to the key's account. A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         delete: operations["remove_agent_email_optout_api_api_agents_agent_email_optouts__optout_id__delete"];
         options?: never;
@@ -249,9 +249,10 @@ export interface paths {
          * @description Record an evaluation result for a criteria.
          *
          *     Use this endpoint to push results from external test harnesses, CI/CD
-         *     pipelines, or custom evaluation logic.  Each result is linked to an
-         *     agent run and optionally a specific step run. From Seclai-Version 2026-11-04
-         *     `retry_triggered: true` returns 400: evaluations never retry a step.
+         *     pipelines, or custom evaluation logic.  Each result is linked to a
+         *     run of the criteria's agent and optionally a specific step run. From
+         *     Seclai-Version 2026-11-04 `retry_triggered: true` returns 400: evaluations
+         *     never retry a step.
          */
         post: operations["create_evaluation_result_api_agents_evaluation_criteria__criteria_id__results_post"];
         delete?: never;
@@ -308,6 +309,10 @@ export interface paths {
          *     always receive the account-wide rollup; ``agent_id`` is ignored for them so
          *     the endpoint's behavior is frozen. With ``2026-07-27`` or later, the summary
          *     is scoped to ``agent_id`` when supplied (and returns 404 if it doesn't exist).
+         *
+         *     With ``2026-12-04`` or later, a ``start_date`` after ``end_date``, or after
+         *     today (UTC) when ``end_date`` is omitted, returns 400. Earlier versions
+         *     return an all-zero summary.
          */
         get: operations["get_non_manual_evaluation_summary_api_agents_evaluation_results_non_manual_summary_get"];
         put?: never;
@@ -514,8 +519,29 @@ export interface paths {
          *
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth Bearer token. You can only cancel runs belonging to your account.
+         *     - A key bound to a user who is not an owner or administrator of the account cancels only runs that user started; any other is refused with 403 `permission_denied`.
          */
         delete: operations["delete_agent_run_api_agents_runs__run_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/version-tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the account's version tag names
+         * @description Each distinct version tag name used on one of the account's agents, by name, to reuse the same names across agents. `live` and `latest` are not listed: every agent has them. Requires a plan with agent versioning.
+         */
+        get: operations["list_version_tag_names_api_agents_version_tags_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -542,7 +568,7 @@ export interface paths {
          *
          *     Evaluation settings: `evaluation_mode` ('output_expectation', 'sample_and_flag'; see the field), `default_evaluation_tier` ('fast', 'balanced', 'thorough'), `sampling_config`. `max_retries` and `retry_on_failure` are accepted and have no effect.
          *
-         *     Model lifecycle settings: `prompt_model_auto_upgrade_strategy` ('none', 'early_adopter', 'middle_of_road', 'cautious_adopter'), `prompt_model_auto_rollback_enabled`, `prompt_model_auto_rollback_triggers` (list of 'governance_flag', 'governance_block', 'agent_run_failed'; 'agent_eval_fail' never fires, and in the list keeps a run with a failed evaluation from being a rollback target).
+         *     Model lifecycle settings: `prompt_model_auto_upgrade_strategy` ('none', 'early_adopter', 'middle_of_road', 'cautious_adopter'), `prompt_model_auto_rollback_enabled`, `prompt_model_auto_rollback_triggers` (list of 'governance_flag', 'governance_block', 'agent_run_failed'; 'agent_eval_fail' is accepted and never fires).
          *
          *     Run limits (each must be greater than 0; pass the paired `set_<name>: true` with the value omitted to remove one): `max_credits_per_run`, `max_credits_per_period`, `max_runs_per_hour`, `max_runs_per_day`, `max_runs_total`. A runs-per-hour or per-day value above the plan's run quota is rejected with 400.
          *
@@ -724,9 +750,9 @@ export interface paths {
         };
         /**
          * Get agent definition
-         * @description Fetch the current agent definition from the main branch.
+         * @description Fetch the latest agent definition from the main branch, or the version named by `version_id`.
          *
-         *     The response includes `change_id` which must be provided when updating the definition (optimistic locking).
+         *     The response includes `latest_change_id`, which must be provided as `expected_change_id` when updating the definition (optimistic locking).
          *
          *     The definition contains the agent's step workflow. Available step types:
          *     - `prompt_call`: Call an LLM with a prompt template
@@ -736,11 +762,11 @@ export interface paths {
          *     - `evaluate_step`: Score a selected previous step output and emit JSON with `score`, `passed`, and `pass_threshold` (fields: `target_step_id`, `evaluation_prompt`, `pass_threshold`, optional `evaluation_tier`, optional `expectation_config`)
          *     - `extract_data`: Progressively read and analyze large input
          *     - `extract_content`: Extract structured data (JSON, HTML, XML)
-         *     - `add_chat_turn` / `load_chat_history`: Record a turn or load running history from a conversation memory bank
-         *     - `add_memory` / `search_memory` / `load_memory`: Write, semantic-search, or load entries on a general memory bank
+         *     - `add_chat_turn` / `load_chat_history`: Record a turn or load the most recent turns from a conversation memory bank
+         *     - `add_memory` / `search_memory` / `load_memory`: Write, semantic-search, or load the most recent entries on a general memory bank
          *     - `send_email`: Send email with step output
          *     - `webhook_call`: POST data to an external URL
-         *     - `write_aws_s3_object`: Write output to S3
+         *     - `write_aws_s3_object`: Write output to your own S3 bucket through an IAM role you create (`role_arn`; setup guide: https://seclai.com/docs/aws-s3-setup)
          *     - `call_agent`: Invoke another agent
          *     - `write_metadata`: Write a value to content metadata (for filtering/gates; content-triggered agents only. Fields: `metadata_key`, `content`)
          *     - `write_content_attachment`: Write a file-backed attachment to content (optionally indexed for retrieval; content-triggered agents only. Fields: `attachment_key`, `content`, `content_type`, `indexed`)
@@ -764,7 +790,7 @@ export interface paths {
          * Update agent definition
          * @description Update the agent's definition on the main branch.
          *
-         *     Uses **optimistic locking**: provide `expected_change_id` from the last `GET /agents/{agent_id}/definition`. Returns `409 Conflict` if the definition was modified since your last read.
+         *     Uses **optimistic locking**: provide `expected_change_id` from the last `GET /agents/{agent_id}/definition`. Returns `409 Conflict` if a newer version of the agent was saved since your last read, including one that changed only a trigger's settings.
          *
          *     The definition contains the agent's step workflow. Step types include `prompt_call`, `retrieval`, `regex_replace`, `evaluate_step`, `extract_data`, `extract_content`, `add_chat_turn`, `load_chat_history`, `add_memory`, `search_memory`, `load_memory`, `send_email`, `webhook_call`, `write_aws_s3_object`, `call_agent`, `write_metadata`, `write_content_attachment`, `load_content_attachment`, `load_content`, `text`, `for_each`, `repeat_until`, `if_else`, `switch` and `parallel`.
          *
@@ -1264,6 +1290,90 @@ export interface paths {
          *     - Requires `X-API-Key` header or OAuth Bearer token. All resources are scoped to the caller's account.
          */
         post: operations["api_upload_agent_input_api_agents__agent_id__upload_input_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent_id}/version-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List an agent's version history
+         * @description Every recorded move of the agent's live version (a promotion) and of its version tags, newest first. Requires a plan with agent versioning.
+         */
+        get: operations["list_agent_version_history_api_agents__agent_id__version_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent_id}/version-tags/{tag}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put a version tag on an agent version
+         * @description Puts the tag on the version, moving it there if it is on another version of this agent. Callers that run by the tag (`version_id` on a run, or a `call_agent` step's `agent_version`) then run this version; runs already in flight keep theirs. Live does not move. Tag names are 1-64 lowercase letters, digits, `.`, `_` and `-`; `live`, `latest` and version IDs are refused. Never refused for what the version references: `warnings` lists it. Requires a plan with agent versioning.
+         */
+        put: operations["put_agent_version_tag_api_agents__agent_id__version_tags__tag__put"];
+        post?: never;
+        /**
+         * Remove a version tag from an agent
+         * @description Removes the tag. A run naming it is then refused as not found, and so is each call of a `call_agent` step naming it; `warnings` lists those agents. Requires a plan with agent versioning.
+         */
+        delete: operations["remove_agent_version_tag_api_agents__agent_id__version_tags__tag__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List agent versions
+         * @description Every saved change of an agent is a version. Lists them newest first, saying which is live (runs when no version is named) and which is latest (what an update is based on), with how the live version went live. Requires a plan with agent versioning.
+         */
+        get: operations["list_agent_versions_api_agents__agent_id__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent_id}/versions/{version_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote an agent version to live
+         * @description Makes the version live: every run that names no version runs it, from schedules, email, Slack, content and drive events, `call_agent`, the API, MCP and the UI. Runs already in flight keep their version. The promote is never refused for what the version references; `warnings` lists what it leaves uncovered or broken. Requires a plan with agent versioning.
+         */
+        post: operations["promote_agent_version_api_agents__agent_id__versions__version_id__promote_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1808,7 +1918,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a cloud-drive connection
-         * @description Soft-delete a connection and clear its tokens. Refused with **409** while anything still depends on it — a live agent trigger, or a `cloud_drive` content source ingesting into a knowledge base. `GET /{connection_id}/agents` shows which agents reference it, but does NOT list content sources, so treat the 409 as the authoritative check rather than a clean /agents response.
+         * @description Soft-delete a connection and clear its tokens. Refused with **409** while anything still depends on it — a trigger of an agent that exists or was archived by a plan downgrade, or a `cloud_drive` content source ingesting into a knowledge base. `GET /{connection_id}/agents` shows which agents reference it, but does NOT list content sources or archived agents, so treat the 409 as the authoritative check rather than a clean /agents response.
          *
          *     Requires an API key or OAuth token scoped to the account. Cloud-drive secrets are never returned.
          */
@@ -1857,7 +1967,7 @@ export interface paths {
         put?: never;
         /**
          * Disconnect a cloud-drive connection
-         * @description Revoke and clear the stored tokens and stop change notifications, keeping the connection row so it can be reconnected from the app. Agents bound to it stop firing until it is reconnected.
+         * @description Clear the stored tokens and stop change notifications, keeping the connection row so it can be reconnected from the app. Agents bound to it stop firing until it is reconnected. The grant is not revoked at the provider.
          *
          *     Requires an API key or OAuth token scoped to the account. Cloud-drive secrets are never returned.
          */
@@ -1931,7 +2041,7 @@ export interface paths {
          *     - `text/xml`
          *
          *     Notes:
-         *     - A key bound to a user must belong to an owner or administrator of the account; a viewer's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
          *     - Use this endpoint for small text payloads; larger files should use `/upload`.
          *     - `title` is merged into `metadata.title` when not already present.
          *     - The replacement is indexed in the background. This `SourceConnectionContentVersion` ID keeps working, and reads return the previous content until indexing finishes; poll `list_source_content_status` to follow it. The returned `content_version_id` is the new version.
@@ -1946,7 +2056,7 @@ export interface paths {
          *
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth Bearer token. You can only delete content belonging to your account.
-         *     - A key bound to a user must belong to an owner or administrator of the account; a viewer's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
          */
         delete: operations["delete_content_api_contents__source_connection_content_version__delete"];
         options?: never;
@@ -2169,7 +2279,7 @@ export interface paths {
          *     - `video/x-msvideo`
          *
          *     Notes:
-         *     - A key bound to a user must belong to an owner or administrator of the account; a viewer's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
          *     - The replacement is indexed in the background. This `SourceConnectionContentVersion` ID keeps working, and reads return the previous content until indexing finishes; poll `list_source_content_status` to follow it. The returned `content_version_id` is the new version.
          *     - If the uploaded file's content type is `application/octet-stream`, the server attempts to infer the type from the file extension.
          *     - Use `metadata` to attach an arbitrary JSON object of metadata (for example `metadata={"category":"docs"}`).
@@ -2423,7 +2533,7 @@ export interface paths {
          * Accept a governance plan
          * @description Execute the proposed policy changes from a governance AI assistant conversation. Each action is applied in order and results are returned.
          *
-         *     Auth: requires `X-API-Key` header or OAuth Bearer token with governance access.
+         *     Auth: requires `X-API-Key` header or OAuth Bearer token with governance access. The key's user must be an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         post: operations["governance_ai_accept_api_governance_ai_assistant__conversation_id__accept_post"];
         delete?: never;
@@ -2445,7 +2555,7 @@ export interface paths {
          * Decline a governance plan
          * @description Reject a previously proposed governance AI assistant plan without applying any changes. The conversation is marked as declined and no policy modifications are made.
          *
-         *     Auth: requires `X-API-Key` header or OAuth Bearer token with governance access.
+         *     Auth: requires `X-API-Key` header or OAuth Bearer token with governance access. The key's user must be an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         post: operations["governance_ai_decline_api_governance_ai_assistant__conversation_id__decline_post"];
         delete?: never;
@@ -2914,6 +3024,7 @@ export interface paths {
          *
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth Bearer token. Scoped to the caller's account.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         post: operations["mark_all_read_api_models_alerts_mark_all_read_post"];
         delete?: never;
@@ -2966,6 +3077,7 @@ export interface paths {
          *
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth Bearer token. The alert must belong to the caller's account.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         patch: operations["mark_read_api_models_alerts__alert_id__read_patch"];
         trace?: never;
@@ -3054,6 +3166,13 @@ export interface paths {
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth Bearer token.
          *     - When the credential is bound to a user, the experiment belongs to that user; only that user or an account-scoped key can cancel or delete it.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
+         *
+         *     Limits:
+         *     - An account and the organizations it pays for may have 10 experiments pending or running at once (3 on a trial). Past that, the request is refused with 429 and error code `experiment_limit_reached`, carrying `limit` and `running`. A canceled experiment counts until its task finishes or its worker is found stopped.
+         *     - The compared models start only when the account's credits cover their combined estimated cost and the plan's hourly and daily prompt-call limits allow them; otherwise each fails with the reason as its `error`. The evaluator is checked separately: if it is refused, the evaluation's `summary` gives the reason and `rankings` is empty.
+         *     - On a trial, a chat model whose output limit is above 4,096 tokens is limited to 4,096, including any limit a `json_template` sets; a model result cut off there carries a `notice`.
+         *     - A `json_template` may hold only the keys the model's payload schema lists, in every object whose keys the schema lists; another key is refused with 422. Before the call, every output limit it names, and `max_tokens`, is set to the lowest positive limit it sets, at most the call's cap; answer counts (`n`, `candidate_count`, `candidateCount`) become 1 and an Anthropic thinking budget falls below that limit.
          */
         post: operations["create_experiment_api_models_playground_experiments_post"];
         delete?: never;
@@ -3089,6 +3208,7 @@ export interface paths {
          *
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth access token. The experiment must belong to the caller's account and, when the credential is bound to a user, to that user; otherwise 404.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         delete: operations["delete_experiment_endpoint_api_models_playground_experiments__experiment_id__delete"];
         options?: never;
@@ -3113,6 +3233,7 @@ export interface paths {
          *
          *     Auth & scoping:
          *     - Requires `X-API-Key` header or OAuth Bearer token. The experiment must belong to the caller's account and, when the credential is bound to a user, to that user; otherwise 404.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`.
          */
         post: operations["cancel_experiment_endpoint_api_models_playground_experiments__experiment_id__cancel_post"];
         delete?: never;
@@ -3621,7 +3742,7 @@ export interface paths {
          *     - `text/xml`
          *
          *     Notes:
-         *     - A key bound to a user must belong to an owner or administrator of the account; a viewer's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
          *     - Use this endpoint for small text payloads; larger files should use `/upload`.
          *     - `title` is merged into `metadata.title` when not already present.
          *
@@ -3805,7 +3926,7 @@ export interface paths {
         put?: never;
         /**
          * Create export
-         * @description Start an asynchronous export job. Poll GET .../exports/{export_id} until status becomes completed, then use /download to retrieve the file.  On an organization account, a key bound to a user must belong to an owner or administrator; a viewer's key is refused with 403 `permission_denied`. Personal accounts and account-scoped keys are unaffected.
+         * @description Start an asynchronous export job. Poll GET .../exports/{export_id} until status becomes completed, then use /download to retrieve the file.  On an organization account, a key bound to a user must belong to an owner or administrator; a member's key is refused with 403 `permission_denied`. Personal accounts and account-scoped keys are unaffected.
          */
         post: operations["create_source_export_api_sources__source_connection_id__exports_post"];
         delete?: never;
@@ -3850,7 +3971,7 @@ export interface paths {
         post?: never;
         /**
          * Delete export
-         * @description Delete an export job and remove the associated file from S3.  This is a soft-delete: the database record is retained for audit purposes but the backing file is permanently removed.  On an organization account, a key bound to a user must belong to an owner or administrator; a viewer's key is refused with 403 `permission_denied`. Personal accounts and account-scoped keys are unaffected.
+         * @description Delete an export job and remove the associated file from S3.  This is a soft-delete: the database record is retained for audit purposes but the backing file is permanently removed.  On an organization account, a key bound to a user must belong to an owner or administrator; a member's key is refused with 403 `permission_denied`. Personal accounts and account-scoped keys are unaffected.
          */
         delete: operations["delete_source_export_api_sources__source_connection_id__exports__export_id__delete"];
         options?: never;
@@ -3869,7 +3990,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel export
-         * @description Cancel a pending or running export.  The background task will stop at the next chunk boundary.  Completed, failed, expired, or already-cancelled exports cannot be cancelled.  On an organization account, a key bound to a user must belong to an owner or administrator; a viewer's key is refused with 403 `permission_denied`. Personal accounts and account-scoped keys are unaffected.
+         * @description Cancel a pending or running export.  The background task will stop at the next chunk boundary.  Completed, failed, expired, or already-cancelled exports cannot be cancelled.  On an organization account, a key bound to a user must belong to an owner or administrator; a member's key is refused with 403 `permission_denied`. Personal accounts and account-scoped keys are unaffected.
          */
         post: operations["cancel_source_export_api_sources__source_connection_id__exports__export_id__cancel_post"];
         delete?: never;
@@ -3986,7 +4107,7 @@ export interface paths {
          *     - `video/x-msvideo`
          *
          *     Notes:
-         *     - A key bound to a user must belong to an owner or administrator of the account; a viewer's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
+         *     - A key bound to a user must belong to an owner or administrator of the account; a member's key is refused with 403 `permission_denied`. Account-scoped keys carry no user and are unaffected.
          *     - If the uploaded file's content type is `application/octet-stream`, the server attempts to infer the type from the file extension.
          *     - Use `metadata` to attach an arbitrary JSON object of metadata (for example `metadata={"author":"Ada","category":"docs"}`).
          *     - `title` is a convenience field and is merged into the metadata as `metadata.title` (it does not override an existing `metadata.title`).
@@ -4115,10 +4236,25 @@ export interface components {
              */
             agent_id: string;
             /**
+             * Change Id
+             * @description The version this request saved; null when it saved none.
+             */
+            change_id?: string | null;
+            /**
+             * Live Change Id
+             * @description The live version after this request.
+             */
+            live_change_id?: string | null;
+            /**
              * Trigger Id
              * Format: uuid
              */
             trigger_id: string;
+            /**
+             * Version Warnings
+             * @description Set when the save turned the latest version into an older one.
+             */
+            version_warnings?: string[];
         };
         /** AddConversationTurnRequest */
         AddConversationTurnRequest: {
@@ -4219,7 +4355,7 @@ export interface components {
         AgentDefinitionResponse: {
             /**
              * Change Id
-             * @description Current change ID (use as expected_change_id when updating).
+             * @description The version returned. Pass latest_change_id as expected_change_id when updating; without version_id the two are the same.
              */
             change_id: string;
             /**
@@ -4229,6 +4365,18 @@ export interface components {
             definition: {
                 [key: string]: unknown;
             };
+            /**
+             * Latest Change Id
+             * @description The newest version: the one an update is based on.
+             */
+            latest_change_id?: string | null;
+            /**
+             * Live Change Id
+             * @description The version that runs when a caller names none.
+             */
+            live_change_id?: string | null;
+            /** @description The settings this version runs with: its trigger input, metadata, declared keys and attachments, Slack form and reply settings, and model upgrade settings. */
+            run_settings?: components["schemas"]["RunSettingsResponse"] | null;
             /**
              * Schema Version
              * @description Agent schema version.
@@ -4451,6 +4599,11 @@ export interface components {
              * @description Re-run this agent reusing a prior run's uploaded input files. The files are re-resolved server-side from the source run (which must belong to this account and agent) — you do not re-upload them. Combine with ``input`` to change the text while keeping the files. A fresh upload batch (``input_upload_id(s)``) takes precedence and disables replay. Binaries swept by retention fall back to their extracted text. Files the trigger's ``accepted_attachments`` no longer accepts are left out.
              */
             replay_of_run_id?: string | null;
+            /**
+             * Version Id
+             * @description A version of this agent to run instead of the live one: a version ID, a version tag (runs the version the tag is on when the run starts), `latest`, or `live` (the same as omitting it). Anything but `live` requires a plan with agent versioning.
+             */
+            version_id?: string | null;
         };
         /** AgentRunResponse */
         AgentRunResponse: {
@@ -4471,7 +4624,7 @@ export interface components {
             blocked_policies?: components["schemas"]["routers__api__agents__GovernancePolicyRefResponse"][];
             /**
              * Credits
-             * @description Credits consumed by the agent run, if applicable. Can still rise briefly after the run ends, while governance screening finishes.
+             * @description Credits charged for the agent run, if applicable, less what was returned for an attempt the platform's fault ended. Can still change briefly after the run ends, while governance screening finishes and platform-ended attempts are returned.
              */
             credits: number | null;
             /**
@@ -4552,6 +4705,27 @@ export interface components {
              */
             trace_purged_at?: string | null;
             /**
+             * Version Id
+             * @description The agent version this run used.
+             */
+            version_id?: string | null;
+            /**
+             * Version Named
+             * @description Whether the caller named the version (`version_id` on the run, other than `live`).
+             * @default false
+             */
+            version_named: boolean;
+            /**
+             * Version Tag
+             * @description The version tag, or `latest`, the run was started by; null when it named a version ID, `live` or nothing.
+             */
+            version_tag?: string | null;
+            /**
+             * Version Was Live
+             * @description Whether the version was live when the run started.
+             */
+            version_was_live?: boolean | null;
+            /**
              * Wait Ms
              * @description Sum over the run's standard-mode wait steps of each one's wait, in milliseconds.  Waits that overlap are each counted in full.  Priority waits block inline and are not counted here.
              */
@@ -4571,7 +4745,7 @@ export interface components {
             attachments?: components["schemas"]["AgentRunFileResponse"][];
             /**
              * Credits Used
-             * @description Credits consumed by this step across every attempt it made. Some charges made outside any step, such as governance screening of the run's input, count toward the run's total but no step's. The timestamps above and the tool calls below describe the latest attempt only.
+             * @description Credits charged for this step across every attempt it made, less what was returned for an attempt the platform's fault ended. Some charges made outside any step, such as governance screening of the run's input, count toward the run's total but no step's. The timestamps above and the tool calls below describe the latest attempt only.
              */
             credits_used: number;
             /**
@@ -4668,6 +4842,11 @@ export interface components {
              * @description Re-run reusing a prior run's uploaded input files (re-resolved server-side from the source run, which must belong to this account and agent). A fresh upload batch takes precedence. Files the trigger's ``accepted_attachments`` no longer accepts are left out.
              */
             replay_of_run_id?: string | null;
+            /**
+             * Version Id
+             * @description A version of this agent to run instead of the live one: a version ID, a version tag (runs the version the tag is on when the run starts), `latest`, or `live` (the same as omitting it). Anything but `live` requires a plan with agent versioning.
+             */
+            version_id?: string | null;
         };
         /**
          * AgentRunToolCallResponse
@@ -4676,7 +4855,7 @@ export interface components {
         AgentRunToolCallResponse: {
             /**
              * Credits Used
-             * @description Credits consumed by this tool call (0 for tools that don't bill).
+             * @description Credits charged for this tool call (0 for tools that don't bill), less what was returned because the platform's fault ended its attempt.
              * @default 0
              */
             credits_used: number;
@@ -4742,6 +4921,11 @@ export interface components {
         /** AgentSummaryResponse */
         AgentSummaryResponse: {
             /**
+             * Change Id
+             * @description On an update: the version it saved, if any.
+             */
+            change_id?: string | null;
+            /**
              * Created At
              * @description ISO 8601 creation timestamp.
              */
@@ -4795,6 +4979,11 @@ export interface components {
              * @description One entry per item dropped or substituted during import. Present only on endpoints that accept agent_definition; null on non-import calls; [] when the import had no skips.
              */
             import_warnings?: components["schemas"]["ImportSkipResponse"][] | null;
+            /**
+             * Live Change Id
+             * @description On an update: the live version after it.
+             */
+            live_change_id?: string | null;
             /**
              * Max Credits Per Period
              * @description Credit limit per billing period; null when none.
@@ -4881,6 +5070,11 @@ export interface components {
              * @description ISO 8601 last-updated timestamp.
              */
             updated_at: string;
+            /**
+             * Version Warnings
+             * @description On an update: set when the save turned the latest version into an older one.
+             */
+            version_warnings?: string[] | null;
         };
         /** AgentTraceMatchResponse */
         AgentTraceMatchResponse: {
@@ -4970,6 +5164,226 @@ export interface components {
              * @description Uses a list/read/write cloud-drive step.
              */
             via_step: boolean;
+        };
+        /** AgentVersionLedgerEntryResponse */
+        AgentVersionLedgerEntryResponse: {
+            /**
+             * Api Key Id
+             * @description The API key that moved it, if any.
+             */
+            api_key_id: string | null;
+            /**
+             * From Version Id
+             * @description The version it moved from; null when a tag was put on.
+             */
+            from_version_id: string | null;
+            /**
+             * Id
+             * @description Record ID.
+             */
+            id: string;
+            /**
+             * Moved At
+             * Format: date-time
+             * @description When it moved.
+             */
+            moved_at: string;
+            /**
+             * Source
+             * @description What moved it: `user` (a person or API key), or for live also `auto_promote`, `auto_rollback` or `entitlement_loss`.
+             */
+            source: string;
+            /**
+             * Tag
+             * @description The tag that moved; null when live moved (a promotion).
+             */
+            tag: string | null;
+            /**
+             * To Version Id
+             * @description The version it moved to; null when a tag was removed.
+             */
+            to_version_id: string | null;
+            /**
+             * User Id
+             * @description The person who moved it, if any.
+             */
+            user_id: string | null;
+            /**
+             * User Name
+             * @description That person's name, or their email when they have no name; null when no person moved it or they are no longer in the agent's account.
+             */
+            user_name: string | null;
+            /**
+             * Warnings
+             * @description What the move left uncovered or broken, as shown when it was made.
+             */
+            warnings: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AgentVersionLedgerResponse */
+        AgentVersionLedgerResponse: {
+            /**
+             * Data
+             * @description Moves of live and of version tags, newest first.
+             */
+            data: components["schemas"]["AgentVersionLedgerEntryResponse"][];
+            pagination: components["schemas"]["PaginationResponse"];
+        };
+        /** AgentVersionListResponse */
+        AgentVersionListResponse: {
+            /**
+             * Data
+             * @description Versions, newest first.
+             */
+            data: components["schemas"]["AgentVersionResponse"][];
+            /** @description How the live version went live. */
+            live_promotion?: components["schemas"]["AgentVersionPromotionResponse"] | null;
+            pagination: components["schemas"]["PaginationResponse"];
+        };
+        /** AgentVersionPromoteResponse */
+        AgentVersionPromoteResponse: {
+            /**
+             * Latest Version Id
+             * @description The newest version.
+             */
+            latest_version_id: string | null;
+            /**
+             * Live Version Id
+             * @description The version now live.
+             */
+            live_version_id: string;
+            /**
+             * Warnings
+             * @description What the promoted version leaves uncovered or broken, for example step-scoped governance or evaluation criteria with no matching step, resources it references that have been deleted, or an agent calling it whose mapping no longer fits. The promote is never refused for these.
+             */
+            warnings: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AgentVersionPromotionResponse */
+        AgentVersionPromotionResponse: {
+            /**
+             * Api Key Id
+             * @description The API key that made it live, if any.
+             */
+            api_key_id: string | null;
+            /**
+             * From Version Id
+             * @description The version live before.
+             */
+            from_version_id: string | null;
+            /**
+             * Promoted At
+             * Format: date-time
+             * @description When it went live.
+             */
+            promoted_at: string;
+            /**
+             * Source
+             * @description What made it live: `user`, `auto_promote` (a save), `auto_rollback`, or `entitlement_loss`.
+             */
+            source: string;
+            /**
+             * To Version Id
+             * @description The version made live.
+             */
+            to_version_id: string;
+            /**
+             * User Id
+             * @description The person who made it live, if any.
+             */
+            user_id: string | null;
+            /**
+             * Warnings
+             * @description What this version left uncovered or broken when a person, a rollback or a loss of the versioning plan made it live; empty for a save.
+             */
+            warnings: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AgentVersionResponse */
+        AgentVersionResponse: {
+            /**
+             * Id
+             * @description Version ID. Pass it as `version_id` to run or view it.
+             */
+            id: string;
+            /**
+             * Is Latest
+             * @description Whether this is the newest version.
+             */
+            is_latest: boolean;
+            /**
+             * Is Live
+             * @description Whether this version runs when none is named.
+             */
+            is_live: boolean;
+            /**
+             * Parent Id
+             * @description The version this one was saved from.
+             */
+            parent_id: string | null;
+            /**
+             * Saved At
+             * Format: date-time
+             * @description When this version was saved.
+             */
+            saved_at: string;
+            /**
+             * Saved By Name
+             * @description That person's name, or their email when they have no name; null when they are no longer in the agent's account.
+             */
+            saved_by_name: string | null;
+            /**
+             * Saved By System
+             * @description The system writer that saved it instead of a person: `auto_rollback`.
+             */
+            saved_by_system: string | null;
+            /**
+             * Saved By User Id
+             * @description The person who saved this version, if a person did.
+             */
+            saved_by_user_id: string | null;
+            /**
+             * Tags
+             * @description The version tags on this version, by name. Pass one as `version_id` to run or view the version it is on.
+             */
+            tags: string[];
+        };
+        /** AgentVersionTagRequest */
+        AgentVersionTagRequest: {
+            /**
+             * Version Id
+             * Format: uuid
+             * @description The version to put the tag on.
+             */
+            version_id: string;
+        };
+        /** AgentVersionTagResponse */
+        AgentVersionTagResponse: {
+            /**
+             * Previous Version Id
+             * @description The version the tag was on before; null when it was just added. Equal to `version_id` when the tag was already there, which changes nothing.
+             */
+            previous_version_id: string | null;
+            /**
+             * Tag
+             * @description The tag, lowercased.
+             */
+            tag: string;
+            /**
+             * Version Id
+             * @description The version the tag is on now; null after a removal.
+             */
+            version_id: string | null;
+            /**
+             * Warnings
+             * @description What runs by the tag would find broken: step-scoped governance or evaluation criteria with no matching step, deleted resources the version references, and agents whose `call_agent` steps name the tag. Never refused for these.
+             */
+            warnings: {
+                [key: string]: unknown;
+            }[];
         };
         /**
          * AiAssistantAcceptResponse
@@ -5576,12 +5990,12 @@ export interface components {
             reasoning: string;
             /**
              * Score
-             * @description Quality score from 1 to 5.
+             * @description Quality score from 1 to 5; 0 when not_evaluated.
              */
             score: number;
             /**
              * Verdict
-             * @description 'pass' or 'fail'.
+             * @description 'pass', 'fail', or 'not_evaluated' when a call it needed was refused or the model provider's content filter blocked its reply.
              */
             verdict: string;
         };
@@ -7836,10 +8250,20 @@ export interface components {
              */
             agent_id: string;
             /**
+             * Change Id
+             * @description The version this request saved; null when it saved none.
+             */
+            change_id?: string | null;
+            /**
              * Declarable Keys
              * @description The system and source keys this trigger's type can declare.
              */
             declarable_keys: components["schemas"]["DeclarableMetadataKey"][];
+            /**
+             * Live Change Id
+             * @description The live version after this request.
+             */
+            live_change_id?: string | null;
             /**
              * Metadata Keys
              * @description The keys the agent's steps may reference. Static trigger metadata and Slack form fields are declared custom keys too, and are not repeated here.
@@ -7850,6 +8274,11 @@ export interface components {
              * Format: uuid
              */
             trigger_id: string;
+            /**
+             * Version Warnings
+             * @description Set when the save turned the latest version into an older one.
+             */
+            version_warnings?: string[];
             /**
              * Warnings
              * @description Set by a PUT that changes the declaration: agents whose `call_agent` mapping no longer fits it. Always empty on GET.
@@ -8196,6 +8625,80 @@ export interface components {
             /** Resumed */
             resumed: boolean;
         };
+        /** RunSettingsResponse */
+        RunSettingsResponse: {
+            /**
+             * Accepted Attachments
+             * @description The input attachments the version accepts.
+             */
+            accepted_attachments?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Allow Empty Input
+             * @default false
+             */
+            allow_empty_input: boolean;
+            /** Default Input */
+            default_input?: string | null;
+            /**
+             * Email Skips Parser Named Files
+             * @default false
+             */
+            email_skips_parser_named_files: boolean;
+            /**
+             * Input
+             * @description A template_input trigger's input template.
+             */
+            input?: string | null;
+            /** Input Content Type */
+            input_content_type?: string | null;
+            /**
+             * Metadata
+             * @description Static metadata every run of the version carries.
+             */
+            metadata?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Metadata Keys
+             * @description The run metadata keys the version declares.
+             */
+            metadata_keys?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Prompt Model Auto Rollback Enabled
+             * @default false
+             */
+            prompt_model_auto_rollback_enabled: boolean;
+            /** Prompt Model Auto Rollback Triggers */
+            prompt_model_auto_rollback_triggers?: string[] | null;
+            /**
+             * Prompt Model Auto Upgrade Strategy
+             * @default none
+             */
+            prompt_model_auto_upgrade_strategy: string;
+            /** Slack Form */
+            slack_form?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Slack Include Invoker Email
+             * @default false
+             */
+            slack_include_invoker_email: boolean;
+            /**
+             * Slack Notify Failure After Answer
+             * @default false
+             */
+            slack_notify_failure_after_answer: boolean;
+            /**
+             * Slack Visibility
+             * @default channel
+             */
+            slack_visibility: string;
+        };
         /** SendTestEmailResponse */
         SendTestEmailResponse: {
             /**
@@ -8219,6 +8722,17 @@ export interface components {
              * @description The input attachments the trigger accepts; ``null`` accepts any files (one attachment named ``files``). Only ``dynamic_input``, ``email_received`` and ``slack_command`` triggers take files.
              */
             accepted_attachments: components["schemas"]["AcceptedAttachmentSlot"][] | null;
+            /**
+             * Auto Promote
+             * @description Whether the saved version becomes live at once. False saves it as the latest version without changing what runs; requires a plan with agent versioning and an `expected_change_id`.
+             * @default true
+             */
+            auto_promote: boolean;
+            /**
+             * Expected Change Id
+             * @description The latest version this change is based on, for optimistic locking. Omitted, the change is made to the live version and made live.
+             */
+            expected_change_id?: string | null;
         };
         /**
          * SetAutoBlockModeRequest
@@ -8230,6 +8744,17 @@ export interface components {
         };
         /** SetMetadataKeysRequest */
         SetMetadataKeysRequest: {
+            /**
+             * Auto Promote
+             * @description Whether the saved version becomes live at once. False saves it as the latest version without changing what runs; requires a plan with agent versioning and an `expected_change_id`.
+             * @default true
+             */
+            auto_promote: boolean;
+            /**
+             * Expected Change Id
+             * @description The latest version this change is based on, for optimistic locking. Omitted, the change is made to the live version and made live.
+             */
+            expected_change_id?: string | null;
             /**
              * Metadata Keys
              * @description The whole declaration; replaces the trigger's current one.
@@ -8253,8 +8778,19 @@ export interface components {
              * @description Runnable in the app's own DMs.
              */
             allow_dms?: boolean | null;
+            /**
+             * Auto Promote
+             * @description Whether the saved version becomes live at once. False saves it as the latest version without changing what runs; requires a plan with agent versioning and an `expected_change_id`.
+             * @default true
+             */
+            auto_promote: boolean;
             /** Channel Ids */
             channel_ids?: string[] | null;
+            /**
+             * Expected Change Id
+             * @description The latest version this change is based on, for optimistic locking. Omitted, the change is made to the live version and made live.
+             */
+            expected_change_id?: string | null;
             /**
              * Form
              * @description Form fields `{key, label, type, required, hint, choices, max_length}`. `type`: short_text, long_text, number, single_choice, multi_choice, yes_no, date, slack_user or slack_channel. Each value reaches the run as `{{metadata.<key>}}`, not in the run's input, which is the text after `/seclai <alias>` or the message the shortcut was used on, and its files.
@@ -8338,6 +8874,11 @@ export interface components {
             alias?: string | null;
             /** Allow Dms */
             allow_dms: boolean;
+            /**
+             * Change Id
+             * @description The version this request saved; null when it saved none.
+             */
+            change_id?: string | null;
             /** Channel Ids */
             channel_ids: string[];
             /** Form */
@@ -8346,6 +8887,11 @@ export interface components {
             }[];
             /** Include Invoker Email */
             include_invoker_email: boolean;
+            /**
+             * Live Change Id
+             * @description The live version after this request.
+             */
+            live_change_id?: string | null;
             /** Max Turns */
             max_turns: number | null;
             /** Mcp Client Id */
@@ -8372,6 +8918,11 @@ export interface components {
             turns_anyone: boolean;
             /** Turns Enabled */
             turns_enabled: boolean;
+            /**
+             * Version Warnings
+             * @description Set when the save turned the latest version into an older one.
+             */
+            version_warnings?: string[];
             /** Visibility */
             visibility: string;
         };
@@ -9074,9 +9625,15 @@ export interface components {
         UpdateAgentDefinitionRequest: {
             /**
              * Accepted Attachments
-             * @description When given, declared on the main branch's file-taking triggers in the same save, so the steps may read its slots as `{{agent.attachments.<slot>}}`; omitted, the triggers keep theirs.
+             * @description When given, declared on the file-taking triggers in the version this save makes, so the steps may read its slots as `{{agent.attachments.<slot>}}`; omitted, that version keeps its base version's slots.
              */
             accepted_attachments?: components["schemas"]["AcceptedAttachmentSlot"][] | null;
+            /**
+             * Auto Promote
+             * @description Whether the saved version becomes live at once. False saves it as the latest version without changing what runs; requires a plan with agent versioning.
+             * @default true
+             */
+            auto_promote: boolean;
             /**
              * Definition
              * @description The full agent definition (name, description, tags, steps). Steps form a tree workflow. Each step has a `step_type`, `id`, `name`, and type-specific config. Content enrichment steps (write_metadata, write_content_attachment, load_content_attachment, load_content) require content-triggered agents.
@@ -9086,7 +9643,7 @@ export interface components {
             };
             /**
              * Expected Change Id
-             * @description The change_id from the last GET, for optimistic locking.
+             * @description The latest_change_id from the last GET, for optimistic locking.
              */
             expected_change_id: string;
         };
@@ -9434,6 +9991,23 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** VersionTagNameListResponse */
+        VersionTagNameListResponse: {
+            /**
+             * Data
+             * @description Tag names, by name.
+             */
+            data: components["schemas"]["VersionTagNameResponse"][];
+            pagination: components["schemas"]["PaginationResponse"];
+        };
+        /** VersionTagNameResponse */
+        VersionTagNameResponse: {
+            /**
+             * Name
+             * @description A version tag name used on one of the account's agents.
+             */
+            name: string;
+        };
         /**
          * AgentImportPreviewRequest
          * @description Dry-run import request — same payload shape as the export endpoint.
@@ -9568,6 +10142,11 @@ export interface components {
              * @default 10
              */
             top_n: number;
+            /**
+             * Version Id
+             * @description Only runs that started on this version (implies its agent).
+             */
+            version_id?: string | null;
         };
         /** CreateAgentRequest */
         routers__api__agents__CreateAgentRequest: {
@@ -9695,6 +10274,12 @@ export interface components {
              */
             apply_import_run_limits: boolean;
             /**
+             * Auto Promote
+             * @description Whether the saved version becomes live at once. False saves it as the latest version without changing what runs; requires a plan with agent versioning and an `expected_change_id`.
+             * @default true
+             */
+            auto_promote: boolean;
+            /**
              * Default Evaluation Tier
              * @description Default evaluation tier: 'fast', 'balanced', or 'thorough'.
              */
@@ -9716,6 +10301,11 @@ export interface components {
              * @description Evaluation mode: 'output_expectation' or 'sample_and_flag'. From Seclai-Version 2026-11-04 'eval_and_retry' returns 400; earlier versions store it as 'sample_and_flag'.
              */
             evaluation_mode?: string | null;
+            /**
+             * Expected Change Id
+             * @description The latest version this change is based on, for optimistic locking. Omitted, the change is made to the live version and made live.
+             */
+            expected_change_id?: string | null;
             /**
              * Max Credits Per Period
              * @description Credit limit per billing period of the paying account: once reached, runs stop at their next step and new runs are refused.
@@ -9758,7 +10348,7 @@ export interface components {
             prompt_model_auto_rollback_enabled?: boolean | null;
             /**
              * Prompt Model Auto Rollback Triggers
-             * @description Failure signals that trigger rollback: governance_flag, governance_block, agent_run_failed. agent_eval_fail is accepted and never fires; in the list, a run with a failed evaluation is never picked as the rollback target.
+             * @description Failure signals that trigger rollback: governance_flag, governance_block, agent_run_failed. agent_eval_fail is accepted and never fires.
              */
             prompt_model_auto_rollback_triggers?: string[] | null;
             /** @description Auto-upgrade strategy: none, early_adopter, middle_of_road, cautious_adopter. */
@@ -11344,6 +11934,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -11760,6 +12357,8 @@ export interface operations {
                 time_to?: string | null;
                 page?: number;
                 limit?: number;
+                /** @description Only rows from runs that started on this version */
+                version_id?: string | null;
             };
             header?: {
                 /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
@@ -12360,6 +12959,56 @@ export interface operations {
             };
         };
     };
+    list_version_tag_names_api_agents_version_tags_get: {
+        parameters: {
+            query?: {
+                /** @description Page number, starting at 1. */
+                page?: number;
+                /** @description Names per page. */
+                limit?: number;
+            };
+            header?: {
+                /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
+                "X-Account-Id"?: components["parameters"]["X-Account-Id"];
+                /** @description Opt into dated, backward-incompatible API changes (format YYYY-MM-DD). When omitted, the account's pinned baseline version is used and responses keep their legacy shapes. Send a date on or after a change's release to adopt it — e.g. `2026-07-27` enables rejection of undeclared query parameters (422) and the canonical `{data, pagination}` envelope (pagination = `{page, limit, total, pages, has_next, has_prev}`) on every list endpoint that previously returned a bare array, a flat `{data, total, page, limit}`, a `{configs, total}`, or another per-resource key. */
+                "Seclai-Version"?: components["parameters"]["Seclai-Version"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionTagNameListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. Sent only with `database_unavailable`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableError"];
+                };
+            };
+        };
+    };
     get_agent_metadata_api_agents__agent_id__get: {
         parameters: {
             query?: never;
@@ -12809,7 +13458,10 @@ export interface operations {
     };
     get_agent_definition_api_agents__agent_id__definition_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description A version to read instead of the latest: a version ID, a version tag, `live` or `latest`. Anything but `live` requires a plan with agent versioning. */
+                version_id?: string | null;
+            };
             header?: {
                 /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
                 "X-Account-Id"?: components["parameters"]["X-Account-Id"];
@@ -13161,6 +13813,8 @@ export interface operations {
                 time_to?: string | null;
                 page?: number;
                 limit?: number;
+                /** @description Only rows from runs that started on this version */
+                version_id?: string | null;
             };
             header?: {
                 /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
@@ -13215,6 +13869,8 @@ export interface operations {
                 time_to?: string | null;
                 page?: number;
                 limit?: number;
+                /** @description Only rows from runs that started on this version */
+                version_id?: string | null;
             };
             header?: {
                 /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
@@ -13367,6 +14023,8 @@ export interface operations {
                 limit?: number;
                 /** @description Filter runs by status */
                 status?: components["schemas"]["PendingProcessingCompletedFailedStatus"] | null;
+                /** @description Only runs that started on this version of the agent */
+                version_id?: string | null;
             };
             header?: {
                 /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
@@ -13905,6 +14563,258 @@ export interface operations {
             };
         };
     };
+    list_agent_version_history_api_agents__agent_id__version_history_get: {
+        parameters: {
+            query?: {
+                /** @description Page number, starting at 1. */
+                page?: number;
+                /** @description Records per page. */
+                limit?: number;
+            };
+            header?: {
+                /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
+                "X-Account-Id"?: components["parameters"]["X-Account-Id"];
+                /** @description Opt into dated, backward-incompatible API changes (format YYYY-MM-DD). When omitted, the account's pinned baseline version is used and responses keep their legacy shapes. Send a date on or after a change's release to adopt it — e.g. `2026-07-27` enables rejection of undeclared query parameters (422) and the canonical `{data, pagination}` envelope (pagination = `{page, limit, total, pages, has_next, has_prev}`) on every list endpoint that previously returned a bare array, a flat `{data, total, page, limit}`, a `{configs, total}`, or another per-resource key. */
+                "Seclai-Version"?: components["parameters"]["Seclai-Version"];
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionLedgerResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. Sent only with `database_unavailable`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableError"];
+                };
+            };
+        };
+    };
+    put_agent_version_tag_api_agents__agent_id__version_tags__tag__put: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
+                "X-Account-Id"?: components["parameters"]["X-Account-Id"];
+                /** @description Opt into dated, backward-incompatible API changes (format YYYY-MM-DD). When omitted, the account's pinned baseline version is used and responses keep their legacy shapes. Send a date on or after a change's release to adopt it — e.g. `2026-07-27` enables rejection of undeclared query parameters (422) and the canonical `{data, pagination}` envelope (pagination = `{page, limit, total, pages, has_next, has_prev}`) on every list endpoint that previously returned a bare array, a flat `{data, total, page, limit}`, a `{configs, total}`, or another per-resource key. */
+                "Seclai-Version"?: components["parameters"]["Seclai-Version"];
+            };
+            path: {
+                agent_id: string;
+                tag: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentVersionTagRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionTagResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. Sent only with `database_unavailable`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableError"];
+                };
+            };
+        };
+    };
+    remove_agent_version_tag_api_agents__agent_id__version_tags__tag__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
+                "X-Account-Id"?: components["parameters"]["X-Account-Id"];
+                /** @description Opt into dated, backward-incompatible API changes (format YYYY-MM-DD). When omitted, the account's pinned baseline version is used and responses keep their legacy shapes. Send a date on or after a change's release to adopt it — e.g. `2026-07-27` enables rejection of undeclared query parameters (422) and the canonical `{data, pagination}` envelope (pagination = `{page, limit, total, pages, has_next, has_prev}`) on every list endpoint that previously returned a bare array, a flat `{data, total, page, limit}`, a `{configs, total}`, or another per-resource key. */
+                "Seclai-Version"?: components["parameters"]["Seclai-Version"];
+            };
+            path: {
+                agent_id: string;
+                tag: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionTagResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. Sent only with `database_unavailable`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableError"];
+                };
+            };
+        };
+    };
+    list_agent_versions_api_agents__agent_id__versions_get: {
+        parameters: {
+            query?: {
+                /** @description Page number, starting at 1. */
+                page?: number;
+                /** @description Versions per page. */
+                limit?: number;
+            };
+            header?: {
+                /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
+                "X-Account-Id"?: components["parameters"]["X-Account-Id"];
+                /** @description Opt into dated, backward-incompatible API changes (format YYYY-MM-DD). When omitted, the account's pinned baseline version is used and responses keep their legacy shapes. Send a date on or after a change's release to adopt it — e.g. `2026-07-27` enables rejection of undeclared query parameters (422) and the canonical `{data, pagination}` envelope (pagination = `{page, limit, total, pages, has_next, has_prev}`) on every list endpoint that previously returned a bare array, a flat `{data, total, page, limit}`, a `{configs, total}`, or another per-resource key. */
+                "Seclai-Version"?: components["parameters"]["Seclai-Version"];
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. Sent only with `database_unavailable`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableError"];
+                };
+            };
+        };
+    };
+    promote_agent_version_api_agents__agent_id__versions__version_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
+                "X-Account-Id"?: components["parameters"]["X-Account-Id"];
+                /** @description Opt into dated, backward-incompatible API changes (format YYYY-MM-DD). When omitted, the account's pinned baseline version is used and responses keep their legacy shapes. Send a date on or after a change's release to adopt it — e.g. `2026-07-27` enables rejection of undeclared query parameters (422) and the canonical `{data, pagination}` envelope (pagination = `{page, limit, total, pages, has_next, has_prev}`) on every list endpoint that previously returned a bare array, a flat `{data, total, page, limit}`, a `{configs, total}`, or another per-resource key. */
+                "Seclai-Version"?: components["parameters"]["Seclai-Version"];
+            };
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionPromoteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. Sent only with `database_unavailable`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableError"];
+                };
+            };
+        };
+    };
     api_ai_feedback_api_ai_assistant_feedback_post: {
         parameters: {
             query?: never;
@@ -14364,6 +15274,8 @@ export interface operations {
                 time_from?: string | null;
                 /** @description To (ISO 8601) */
                 time_to?: string | null;
+                /** @description Only alerts about one run that started on this agent version, and consecutive-failure, error-rate and run-burst alerts that count only its runs. Some of the latter were not emailed and are left out of the unfiltered list */
+                version_id?: string | null;
             };
             header?: {
                 /** @description Target a different organization account (OAuth only). When omitted, the user's default account is used. Ignored for API key authentication — the key's account is always used. */
@@ -16420,7 +17332,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Plan does not include governance access. */
+            /** @description Plan does not include governance access, or the key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16479,7 +17391,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Plan does not include governance access. */
+            /** @description Plan does not include governance access, or the key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17708,6 +18620,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
             503: {
                 headers: {
@@ -17775,6 +18694,13 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17969,6 +18895,13 @@ export interface operations {
                     "application/json": components["schemas"]["CreateExperimentResponse"];
                 };
             };
+            /** @description The key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17977,6 +18910,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description The running-experiment limit is reached (`error.code` is `experiment_limit_reached`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description A dependency is unavailable. `database_unavailable` is temporary (for example routine maintenance) and carries a `Retry-After` header, after which the request can be retried unchanged. `vector_store_unavailable` means the vector store backing an embeddings operation is not configured; it carries no `Retry-After` because it does not clear without an operator. */
             503: {
@@ -18061,6 +19001,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18107,6 +19054,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CancelExperimentResponse"];
                 };
+            };
+            /** @description The key's user is not an owner or administrator of the account (`error.code` is `permission_denied`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -29,10 +29,12 @@ export const SeclaiApiVersion = {
   V2026_11_09: "2026-11-09",
   V2026_11_14: "2026-11-14",
   V2026_11_19: "2026-11-19",
+  V2026_12_04: "2026-12-04",
+  V2026_12_05: "2026-12-05",
   /** Baseline applied to an unpinned, header-less caller. */
   Default: "2026-07-01",
   /** Newest version known to this SDK release. May lag the server. */
-  Latest: "2026-11-19",
+  Latest: "2026-12-05",
 } as const;
 
 /**

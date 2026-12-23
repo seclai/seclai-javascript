@@ -386,6 +386,149 @@ describe("Agent Definitions", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Agent Versions
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("Agent Versions", () => {
+  type Sent = { method: string; path: string; body?: unknown };
+  const record = (payload: unknown = {}) => {
+    const sent: Sent[] = [];
+    const client = makeClient((req) => {
+      const u = new URL(req.url);
+      const entry: Sent = { method: req.method, path: u.pathname + u.search };
+      if (req.bodyText) entry.body = JSON.parse(req.bodyText);
+      sent.push(entry);
+      return jsonResponse(payload);
+    });
+    return { client, sent };
+  };
+
+  test.each<[string, (c: Seclai) => Promise<unknown>, Sent]>([
+    ["listAgentVersions", (c) => c.listAgentVersions("ag_1"), { method: "GET", path: "/agents/ag_1/versions" }],
+    [
+      "listAgentVersions, paged",
+      (c) => c.listAgentVersions("ag_1", { page: 2, limit: 5 }),
+      { method: "GET", path: "/agents/ag_1/versions?page=2&limit=5" },
+    ],
+    [
+      "listAgentVersionHistory",
+      (c) => c.listAgentVersionHistory("ag_1"),
+      { method: "GET", path: "/agents/ag_1/version-history" },
+    ],
+    [
+      "listAgentVersionHistory, paged",
+      (c) => c.listAgentVersionHistory("ag_1", { page: 2, limit: 5 }),
+      { method: "GET", path: "/agents/ag_1/version-history?page=2&limit=5" },
+    ],
+    [
+      "promoteAgentVersion",
+      (c) => c.promoteAgentVersion("ag_1", "v_1"),
+      { method: "POST", path: "/agents/ag_1/versions/v_1/promote" },
+    ],
+    [
+      "setAgentVersionTag",
+      (c) => c.setAgentVersionTag("ag_1", "staging", "v_1"),
+      { method: "PUT", path: "/agents/ag_1/version-tags/staging", body: { version_id: "v_1" } },
+    ],
+    [
+      "setAgentVersionTag, escaped",
+      (c) => c.setAgentVersionTag("ag_1", "a/b?c", "v_1"),
+      { method: "PUT", path: "/agents/ag_1/version-tags/a%2Fb%3Fc", body: { version_id: "v_1" } },
+    ],
+    [
+      "removeAgentVersionTag",
+      (c) => c.removeAgentVersionTag("ag_1", "v1.2"),
+      { method: "DELETE", path: "/agents/ag_1/version-tags/v1.2" },
+    ],
+    ["listVersionTagNames", (c) => c.listVersionTagNames(), { method: "GET", path: "/agents/version-tags" }],
+    [
+      "listVersionTagNames, paged",
+      (c) => c.listVersionTagNames({ page: 2, limit: 5 }),
+      { method: "GET", path: "/agents/version-tags?page=2&limit=5" },
+    ],
+    [
+      "getAgentDefinition with versionId",
+      (c) => c.getAgentDefinition("ag_1", { versionId: "staging" }),
+      { method: "GET", path: "/agents/ag_1/definition?version_id=staging" },
+    ],
+    ["getAgentDefinition without it", (c) => c.getAgentDefinition("ag_1"), { method: "GET", path: "/agents/ag_1/definition" }],
+  ])("%s", async (_name, call, expected) => {
+    const { client, sent } = record({ marker: 1 });
+    expect(await call(client)).toEqual({ marker: 1 });
+    expect(sent).toEqual([expected]);
+  });
+
+  // `URL` would resolve `..` to `/agents/ag_1/`, the agent itself.
+  test.each(["", ".", ".."])("a tag of %j is refused before anything is sent", async (tag) => {
+    const { client, sent } = record();
+    await expect(client.removeAgentVersionTag("ag_1", tag)).rejects.toThrow(SeclaiConfigurationError);
+    await expect(client.setAgentVersionTag("ag_1", tag, "v_1")).rejects.toThrow(SeclaiConfigurationError);
+    expect(sent).toEqual([]);
+  });
+
+  test.each<[string, (c: Seclai, opts: { versionId?: string }) => Promise<unknown>, string]>([
+    ["listAgentRuns", (c, o) => c.listAgentRuns("ag_1", o), "/agents/ag_1/runs"],
+    ["listEvaluationResults", (c, o) => c.listEvaluationResults("cr_1", o), "/agents/evaluation-criteria/cr_1/results"],
+    ["listAgentEvaluationResults", (c, o) => c.listAgentEvaluationResults("ag_1", o), "/agents/ag_1/evaluation-results"],
+    ["listEvaluationRuns", (c, o) => c.listEvaluationRuns("ag_1", o), "/agents/ag_1/evaluation-runs"],
+    ["listAlerts", (c, o) => c.listAlerts(o), "/alerts"],
+  ])("%s sends version_id only when versionId is set", async (_name, call, path) => {
+    const { client, sent } = record({ data: [] });
+    await call(client, { versionId: "v_1" });
+    await call(client, {});
+    expect(sent).toEqual([
+      { method: "GET", path: `${path}?version_id=v_1` },
+      { method: "GET", path },
+    ]);
+  });
+
+  test("auto_promote and expected_change_id are sent only when set", async () => {
+    const { client, sent } = record();
+    const draft = { auto_promote: false, expected_change_id: "v_1" };
+    await client.updateAgent("ag_1", { name: "n" });
+    await client.updateAgent("ag_1", { name: "n", ...draft });
+    await client.setSlackTriggerConfig("ag_1", "tr_1", { alias: "a" });
+    await client.setSlackTriggerConfig("ag_1", "tr_1", { alias: "a", ...draft });
+    await client.setAcceptedAttachments("ag_1", "tr_1", { accepted_attachments: null });
+    await client.setAcceptedAttachments("ag_1", "tr_1", { accepted_attachments: null, ...draft });
+    await client.setMetadataKeys("ag_1", "tr_1", { metadata_keys: [] });
+    await client.setMetadataKeys("ag_1", "tr_1", { metadata_keys: [], ...draft });
+    await client.updateAgentDefinition("ag_1", { definition: {}, expected_change_id: "v_1" });
+    await client.updateAgentDefinition("ag_1", { definition: {}, ...draft });
+    expect(sent.map((r) => r.body)).toEqual([
+      { name: "n" },
+      { name: "n", ...draft },
+      { alias: "a" },
+      { alias: "a", ...draft },
+      { accepted_attachments: null },
+      { accepted_attachments: null, ...draft },
+      { metadata_keys: [] },
+      { metadata_keys: [], ...draft },
+      { definition: {}, expected_change_id: "v_1" },
+      { definition: {}, ...draft },
+    ]);
+    expect(new Set(sent.map((r) => r.method))).toEqual(new Set(["PUT"]));
+  });
+
+  test("version_id reaches the wire from every run method and trace search", async () => {
+    const { client, sent } = record({ run_id: "run_1", status: "completed" });
+    const body = { input: "hi", version_id: "staging" };
+    await client.runAgent("ag_1", body);
+    await client.runAgentAndPoll("ag_1", body);
+    await client.runStreamingAgentAndWait("ag_1", body);
+    for await (const _ of client.runStreamingAgent("ag_1", body)) void _;
+    await client.searchAgentRuns({ query: "q", version_id: "v_1" });
+    expect(sent).toEqual([
+      { method: "POST", path: "/agents/ag_1/runs", body },
+      { method: "POST", path: "/agents/ag_1/runs", body },
+      { method: "POST", path: "/agents/ag_1/runs/stream", body },
+      { method: "POST", path: "/agents/ag_1/runs/stream", body },
+      { method: "POST", path: "/agents/runs/search", body: { query: "q", version_id: "v_1" } },
+    ]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Agent Runs
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -4593,7 +4736,7 @@ describe("API version constants", () => {
   test("a constant reaches the wire", async () => {
     const client = makeClient(
       (req) => {
-        expect(req.headers["seclai-version"]).toBe("2026-11-19");
+        expect(req.headers["seclai-version"]).toBe("2026-12-05");
         return jsonResponse({ data: [] });
       },
       { apiVersion: SeclaiApiVersion.Latest },

@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.12.0] - 2026-12-22
+
+### Changed
+
+- Sync the bundled OpenAPI spec, adding 5 paths and 11 schemas, and regenerate the types. Existing responses gain properties: `version_id`, `version_named`, `version_tag` and `version_was_live` on `AgentRunResponse`; `latest_change_id`, `live_change_id` and `run_settings` on `AgentDefinitionResponse`; and `change_id`, `live_change_id` and `version_warnings` on `AgentSummaryResponse`, `SlackTriggerConfigResponse`, `AcceptedAttachmentsResponse` and `MetadataKeysResponse`
+- Move `SeclaiApiVersion.Latest` to `2026-12-05`. Nothing is sent unless `apiVersion` is set, so a client that passes `SeclaiApiVersion.Latest` now opts into the two versions added below: from `2026-12-04`, `getNonManualEvaluationSummary()` is refused with a 400 for a `startDate` after `endDate`, or after today (UTC) when `endDate` is omitted, where older versions return an all-zero summary; and from `2026-12-05`, `updateAgentDefinition()` refuses a definition that newly enables provider tools, media generation or a cloud drive on a `prompt_call` whose model has no tool use, where older versions save it, and `listModels()` and `getModel()` list no tools for such a model
+- Note API changes that apply on every API version, whatever `apiVersion` is set. A key bound to an organization member who is not an owner or administrator is refused with a 403 `permission_denied` by `removeAgentEmailOptOut()`, `acceptGovernanceAiPlan()`, `declineGovernanceAiPlan()`, `markModelAlertRead()`, `markAllModelAlertsRead()`, `createExperiment()`, `cancelExperiment()` and `deleteExperiment()`. Such a key can now cancel the runs that member started with `cancelAgentRun()`; any other run is still refused with a 403. `createExperiment()` is refused with a 429 `experiment_limit_reached` while 10 experiments (3 on a trial) are pending or running across the account and the organizations it pays for. `updateAgentDefinition()` also returns a 409 when a newer version changed only a trigger's settings. A definition write is refused when it newly enables built-in tools on a `prompt_call` whose model has no tool use, or, on a model with tool use, provider tools that no route serving the model carries together with the step's other tools
+
+### Added
+
+- Add `listAgentVersions()`, `promoteAgentVersion()` and `listAgentVersionHistory()` to list an agent's saved versions, make one live, and list the moves of its live version and version tags. The version and tag methods, naming a version other than `live` to run or to read a definition, and `auto_promote: false` need a plan with agent versioning; the `versionId` list filters do not
+- Add `setAgentVersionTag()`, `removeAgentVersionTag()` and `listVersionTagNames()` to name a version with a tag such as `staging`, move or remove the tag, and list the tag names used across the account's agents
+- Accept `version_id` on `runAgent()`, `runStreamingAgent()` and the helpers built on them, to run a version ID, a version tag or `latest` instead of the live version, and add the `versionId` option to `getAgentDefinition()` to read one
+- Accept `auto_promote` on `updateAgentDefinition()`, and `auto_promote` and `expected_change_id` on `updateAgent()`, `setSlackTriggerConfig()`, `setAcceptedAttachments()` and `setMetadataKeys()`. `auto_promote: false` saves a change to what a version holds (the workflow, the trigger settings a run reads, and the model upgrade and rollback settings) as the latest version without making it live, and needs `expected_change_id`. Other fields, such as an agent's name and run limits or a Slack trigger's `alias` and channels, still take effect at once. Neither is sent unless set
+- Add the `versionId` option to `listAgentRuns()`, `listEvaluationResults()`, `listAgentEvaluationResults()`, `listEvaluationRuns()` and `listAlerts()`, and accept `version_id` on `searchAgentRuns()`, to keep only what ran on one version. They take a version ID, not a tag
+- Add the type exports `AgentVersionResponse`, `AgentVersionListResponse`, `AgentVersionPromotionResponse`, `AgentVersionPromoteResponse`, `AgentVersionLedgerResponse`, `AgentVersionLedgerEntryResponse`, `AgentVersionTagResponse`, `VersionTagNameListResponse`, `VersionTagNameResponse` and `RunSettingsResponse`
+- Add the `SeclaiApiVersion.V2026_12_04` and `SeclaiApiVersion.V2026_12_05` constants, so those versions are accepted as `apiVersion`
+
 ## [1.11.0] - 2026-11-27
 
 ### Changed
@@ -333,6 +351,7 @@ _Stable release. No functional changes since 0.0.1._
 
 _Initial release._
 
+[1.12.0]: https://github.com/seclai/seclai-javascript/releases/tag/1.12.0
 [1.11.0]: https://github.com/seclai/seclai-javascript/releases/tag/1.11.0
 [1.10.0]: https://github.com/seclai/seclai-javascript/releases/tag/1.10.0
 [1.9.0]: https://github.com/seclai/seclai-javascript/releases/tag/1.9.0

@@ -127,7 +127,7 @@ Leave `apiVersion` unset and the header is omitted, so the account's pinned
 baseline applies and responses keep their current shapes. Upgrading this package
 alone never changes the wire contract.
 
-Known versions are on `SeclaiApiVersion` (`V2026_07_01` through `V2026_11_19`,
+Known versions are on `SeclaiApiVersion` (`V2026_07_01` through `V2026_12_05`,
 plus `Default` and `Latest`), imported from `@seclai/sdk`. A version this release was
 **not** built against throws at construction: a newer version can reshape
 responses, and this client would decode them incorrectly rather than reject them.
@@ -202,6 +202,11 @@ a request that used to succeed, or (from `2026-10-21`) which fields can be
   already failed.
 - `2026-11-19` accepts a new agent alert type, `step_failure_continued`, in
   `createAlertConfig()`.
+- `2026-12-04` refuses with a 400 an out-of-order date range that
+  `getNonManualEvaluationSummary()` answered with zeros before.
+- `2026-12-05` refuses an agent definition that newly enables provider tools,
+  media generation or a cloud drive on a `prompt_call` whose model has no tool
+  use, where older versions save it.
 
 | Version | What it changes |
 | --- | --- |
@@ -223,6 +228,8 @@ a request that used to succeed, or (from `2026-10-21`) which fields can be
 | `2026-11-09` | `listAgentExamples()` reads `query` as a description of what the agent should do and returns entries ranked by how well they match it, in words and meaning, best first; a query of several words that are all filler ("create an agent") counts as no query. Below it only entries containing every word of `query` are returned |
 | `2026-11-14` | `runAgent()`, `runStreamingAgent()` and the helpers built on them are refused with a 409, and no run is created, for an agent whose definition fails to validate. Below it the run is returned, already failed with the validation error as its cause |
 | `2026-11-19` | `createAlertConfig()` accepts the agent alert type `step_failure_continued` |
+| `2026-12-04` | `getNonManualEvaluationSummary()` refuses a `startDate` after `endDate`, or after today (UTC) when `endDate` is omitted, with a 400. Below it the summary is all zeros |
+| `2026-12-05` | `updateAgentDefinition()` refuses a definition that newly enables provider tools, media generation or a cloud drive on a `prompt_call` whose model has no tool use, and `listModels()` and `getModel()` list no tools for such a model. Below it the definition is saved, and the tools are listed |
 
 **`Latest` moves with the SDK.** `SeclaiApiVersion.Latest` is the newest version
 the installed release knows, so upgrading the package can opt a client that
@@ -233,10 +240,12 @@ passes it into every version added since — `1.6.0` moved it from `2026-07-27` 
 `2026-10-21` evaluation change, `1.8.0` moves it to `2026-10-28`,
 across the `if_else` / `switch` step-output change, `1.9.0` moves it to
 `2026-11-04`, across the `2026-11-02` undeclared-metadata-key refusal and the
-`2026-11-04` evaluation-setting rejections, and `1.10.0` moves it to
+`2026-11-04` evaluation-setting rejections, `1.10.0` moves it to
 `2026-11-19`, across the `2026-11-08` `cancelled` run status, the `2026-11-09`
 gallery ranking, the `2026-11-14` refusal of an agent that fails to
-validate and the `2026-11-19` `step_failure_continued` alert type. Pass a
+validate and the `2026-11-19` `step_failure_continued` alert type, and `1.12.0`
+moves it to `2026-12-05`, across the `2026-12-04` date-range refusal and the
+`2026-12-05` refusal of tools on a model without tool use. Pass a
 dated constant such as `SeclaiApiVersion.V2026_07_27` to keep behaviour fixed
 across upgrades.
 
@@ -308,7 +317,10 @@ await client.enableAgent("agent_id");
 
 // Definition (step workflow)
 const def = await client.getAgentDefinition("agent_id");
-await client.updateAgentDefinition("agent_id", { steps: [...], change_id: def.change_id });
+await client.updateAgentDefinition("agent_id", {
+  definition: { ...def.definition, description: "..." },
+  expected_change_id: def.latest_change_id!, // 409 if a newer version was saved since
+});
 
 // Export / import an agent
 const exported = await client.exportAgent("agent_id");
@@ -329,6 +341,62 @@ const imported = await client.createAgent({
 });
 // `imported.import_warnings` lists any items that couldn't be applied.
 ```
+
+### Agent versions
+
+A version holds an agent's workflow, the trigger settings a run reads (such as
+its input, metadata keys and accepted attachments) and its model upgrade and
+rollback settings. Saving a change to any of them makes a new version. The live
+version runs when a caller names none; an update is based on the latest one. The version methods,
+naming a version other than `live` to run or read, and saving a version with
+`auto_promote: false` need a plan with agent versioning; without it they are
+refused with a 403.
+
+<!-- sdksync:check -->
+```ts
+const versions = await client.listAgentVersions("agent_id", { limit: 10 });
+for (const v of versions.data) console.log(v.id, v.is_live, v.is_latest, v.tags);
+
+// Save a draft: a new latest version that does not go live
+const def = await client.getAgentDefinition("agent_id");
+const draft = await client.updateAgentDefinition("agent_id", {
+  definition: { ...def.definition, description: "Draft" },
+  expected_change_id: def.latest_change_id!,
+  auto_promote: false,
+});
+
+// Tag it, then run it by the tag
+await client.setAgentVersionTag("agent_id", "staging", draft.change_id);
+const run = await client.runAgent("agent_id", { input: "Hello", version_id: "staging" });
+console.log(run.version_id, run.version_tag);
+
+// Make it live. `warnings` lists what it leaves uncovered or broken
+const promoted = await client.promoteAgentVersion("agent_id", draft.change_id);
+console.log(promoted.live_version_id, promoted.warnings);
+
+const history = await client.listAgentVersionHistory("agent_id"); // moves of live and of tags
+await client.removeAgentVersionTag("agent_id", "staging");
+const tagNames = await client.listVersionTagNames(); // across the account's agents
+```
+
+`version_id` takes a version ID, a tag, `latest` or `live` on `runAgent()`,
+`runStreamingAgent()` and the helpers built on them, as `versionId` does on
+`getAgentDefinition()`. The `versionId` filter of `listAgentRuns()`,
+`listEvaluationResults()`, `listAgentEvaluationResults()`, `listEvaluationRuns()`
+and `listAlerts()`, and `version_id` on `searchAgentRuns()`, take a version ID only
+and work on any plan.
+
+`updateAgent()`, `setSlackTriggerConfig()`, `setAcceptedAttachments()` and
+`setMetadataKeys()` also take `auto_promote` and `expected_change_id`, for the
+settings a version holds: `auto_promote: false` saves them without making them
+live, and needs an `expected_change_id`. Without an `expected_change_id` the
+change is made to the live version and goes live. The other fields take effect at
+once whatever `auto_promote` says:
+
+| Method | Held by the version | Takes effect at once |
+| --- | --- | --- |
+| `updateAgent()` | `agent_definition`'s workflow, `prompt_model_auto_upgrade_strategy`, `prompt_model_auto_rollback_*` | name, description, evaluation settings, run and credit limits |
+| `setSlackTriggerConfig()` | `form`, `visibility`, `include_invoker_email`, `notify_failure_after_answer` | the connection, `alias`, `scope`, channels, `allow_dms`, `activation`, `start_without_form`, turn settings |
 
 ### Agent examples
 

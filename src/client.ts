@@ -171,6 +171,11 @@ import type {
   UnlinkResourcesRequest,
   UpdateAgentDefinitionRequest,
   UpdateAgentRequest,
+  AgentVersionListResponse,
+  AgentVersionLedgerResponse,
+  AgentVersionPromoteResponse,
+  AgentVersionTagResponse,
+  VersionTagNameListResponse,
   UpdateAlertConfigRequest,
   UpdateEvaluationCriteriaRequest,
   UpdateKnowledgeBaseBody,
@@ -281,6 +286,17 @@ export interface SeclaiOptions {
 function getEnv(name: string): string | undefined {
   const p = (globalThis as any)?.process;
   return p?.env?.[name];
+}
+
+/**
+ * A version tag as one path segment. `URL` resolves `.` and `..` away even when
+ * percent-encoded, so `DELETE .../version-tags/..` would address the agent itself.
+ */
+function versionTagSegment(tag: string): string {
+  if (tag === "" || tag === "." || tag === "..") {
+    throw new SeclaiConfigurationError(`Invalid version tag: ${JSON.stringify(tag)}.`);
+  }
+  return encodeURIComponent(tag);
 }
 
 function buildURL(baseUrl: string, path: string, query?: Record<string, unknown>): URL {
@@ -1152,6 +1168,12 @@ export class Seclai {
   /**
    * Update an agent.
    *
+   * A change to the workflow (`agent_definition`) or to the `prompt_model_auto_*`
+   * settings saves a new version, which `auto_promote: false`, with an
+   * `expected_change_id`, keeps from going live. The name, description,
+   * evaluation settings and run limits take effect at once whatever
+   * `auto_promote` says.
+   *
    * @param agentId - Agent identifier.
    * @param body - Fields to update.
    * @returns Updated agent summary.
@@ -1262,21 +1284,136 @@ export class Seclai {
    * Get an agent's full definition (steps, model config, etc.).
    *
    * @param agentId - Agent identifier.
-   * @returns The agent definition.
+   * @param opts - Which version to read.
+   * @param opts.versionId - A version to read instead of the latest: a version
+   *   ID, a version tag, `live` or `latest`. Anything but `live` requires a plan
+   *   with agent versioning.
+   * @returns The agent definition. `change_id` is the version returned and
+   *   `latest_change_id` the newest one, which an update is based on.
    */
-  async getAgentDefinition(agentId: string): Promise<AgentDefinitionResponse> {
-    return (await this.request("GET", `/agents/${agentId}/definition`)) as AgentDefinitionResponse;
+  async getAgentDefinition(agentId: string, opts: { versionId?: string } = {}): Promise<AgentDefinitionResponse> {
+    return (await this.request("GET", `/agents/${agentId}/definition`, {
+      query: { version_id: opts.versionId },
+    })) as AgentDefinitionResponse;
   }
 
   /**
-   * Update an agent's definition.
+   * Update an agent's definition, saving a new version.
+   *
+   * Pass the `latest_change_id` from {@link getAgentDefinition} as
+   * `expected_change_id`. The API answers 409 when a newer version was saved
+   * since, including one that changed only a trigger's settings.
    *
    * @param agentId - Agent identifier.
-   * @param body - Updated definition payload.
+   * @param body - Updated definition payload. `auto_promote: false` saves the
+   *   version without making it live, and requires a plan with agent versioning.
    * @returns Updated agent definition.
    */
   async updateAgentDefinition(agentId: string, body: UpdateAgentDefinitionRequest): Promise<AgentDefinitionResponse> {
     return (await this.request("PUT", `/agents/${agentId}/definition`, { json: body })) as AgentDefinitionResponse;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Agent Versions
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * List an agent's versions, newest first. A version holds the workflow, the
+   * trigger settings a run reads and the model upgrade and rollback settings;
+   * saving a change to any of them makes one. `is_live` marks the one that runs
+   * when a caller names none, and `is_latest` the one an update is based on.
+   *
+   * Requires a plan with agent versioning (403 otherwise), as do the other
+   * version methods.
+   *
+   * @param agentId - Agent identifier.
+   * @param opts - Pagination options (server default 20 per page, at most 100).
+   * @returns A page of versions, with how the live one went live.
+   */
+  async listAgentVersions(agentId: string, opts: ListOptions = {}): Promise<AgentVersionListResponse> {
+    return (await this.request("GET", `/agents/${agentId}/versions`, {
+      query: { page: opts.page, limit: opts.limit },
+    })) as AgentVersionListResponse;
+  }
+
+  /**
+   * List every recorded move of an agent's live version and of its version
+   * tags, newest first. `tag` is `null` on a move of the live version.
+   *
+   * @param agentId - Agent identifier.
+   * @param opts - Pagination options (server default 20 per page, at most 100).
+   * @returns A page of moves.
+   */
+  async listAgentVersionHistory(agentId: string, opts: ListOptions = {}): Promise<AgentVersionLedgerResponse> {
+    return (await this.request("GET", `/agents/${agentId}/version-history`, {
+      query: { page: opts.page, limit: opts.limit },
+    })) as AgentVersionLedgerResponse;
+  }
+
+  /**
+   * Make a version live: runs that name no version then run it, from every
+   * trigger. Runs already in flight keep their version.
+   *
+   * @param agentId - Agent identifier.
+   * @param versionId - The version's ID (not a tag).
+   * @returns The live and latest versions, and `warnings` for what the promoted
+   *   version leaves uncovered or broken; the promotion is not refused for those.
+   */
+  async promoteAgentVersion(agentId: string, versionId: string): Promise<AgentVersionPromoteResponse> {
+    return (await this.request(
+      "POST",
+      `/agents/${agentId}/versions/${versionId}/promote`,
+    )) as AgentVersionPromoteResponse;
+  }
+
+  /**
+   * Put a version tag on a version, moving it there if it is on another version
+   * of the agent. Callers that run by the tag then run this version; the live
+   * version does not change.
+   *
+   * @param agentId - Agent identifier.
+   * @param tag - 1-64 letters, digits, `.`, `_` and `-`, starting with a letter
+   *   or digit. The API stores it lowercase, and answers 422 for any other name,
+   *   for `live` and `latest`, and for a version ID.
+   * @param versionId - The version's ID.
+   * @returns Where the tag is now and was before, and `warnings` for what a run
+   *   by the tag would find broken.
+   * @throws {@link SeclaiConfigurationError} If `tag` is empty, `.` or `..`.
+   */
+  async setAgentVersionTag(agentId: string, tag: string, versionId: string): Promise<AgentVersionTagResponse> {
+    return (await this.request("PUT", `/agents/${agentId}/version-tags/${versionTagSegment(tag)}`, {
+      json: { version_id: versionId },
+    })) as AgentVersionTagResponse;
+  }
+
+  /**
+   * Remove a version tag from an agent. A run that names the tag is then
+   * refused as not found.
+   *
+   * @param agentId - Agent identifier.
+   * @param tag - The tag to remove.
+   * @returns The version the tag was on, and `warnings` naming the agents whose
+   *   `call_agent` steps name the tag.
+   * @throws {@link SeclaiConfigurationError} If `tag` is empty, `.` or `..`.
+   */
+  async removeAgentVersionTag(agentId: string, tag: string): Promise<AgentVersionTagResponse> {
+    return (await this.request(
+      "DELETE",
+      `/agents/${agentId}/version-tags/${versionTagSegment(tag)}`,
+    )) as AgentVersionTagResponse;
+  }
+
+  /**
+   * List the version tag names used on the account's agents, by name. `live` and
+   * `latest` are not listed.
+   *
+   * @param opts - Pagination options (server default 50 per page, at most 100).
+   * @returns A page of tag names.
+   */
+  async listVersionTagNames(opts: ListOptions = {}): Promise<VersionTagNameListResponse> {
+    return (await this.request("GET", "/agents/version-tags", {
+      query: { page: opts.page, limit: opts.limit },
+    })) as VersionTagNameListResponse;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1293,6 +1430,8 @@ export class Seclai {
    *
    * @param agentId - Agent identifier.
    * @param body - Run request payload (`input`, `metadata`, `priority`, etc.).
+   *   `version_id` runs a version other than the live one: a version ID, a
+   *   version tag or `latest`.
    * @returns The created agent run.
    */
   async runAgent(agentId: string, body: AgentRunRequest): Promise<AgentRunResponse> {
@@ -1304,14 +1443,16 @@ export class Seclai {
    *
    * @param agentId - Agent identifier.
    * @param opts - Pagination and filter options.
+   * @param opts.versionId - Only runs that started on this version: a version
+   *   ID, not a tag.
    * @returns Paginated list of runs.
    */
   async listAgentRuns(
     agentId: string,
-    opts: ListOptions & { status?: string } = {},
+    opts: ListOptions & { status?: string; versionId?: string } = {},
   ): Promise<AgentRunListResponse> {
     return (await this.request("GET", `/agents/${agentId}/runs`, {
-      query: { page: opts.page, limit: opts.limit, status: opts.status },
+      query: { page: opts.page, limit: opts.limit, status: opts.status, version_id: opts.versionId },
     })) as AgentRunListResponse;
   }
 
@@ -1363,6 +1504,9 @@ export class Seclai {
    * the run has already ended (`completed`, `failed` or `cancelled`). From
    * `apiVersion` `2026-11-08` the cancelled run ends with status `cancelled`;
    * on earlier versions it ends `failed`.
+   *
+   * A key whose user is not an owner or administrator of the account can cancel
+   * only the runs that user started; another is refused with a 403.
    *
    * @param runId - Run identifier.
    * @returns The updated run.
@@ -2197,6 +2341,7 @@ export class Seclai {
           flagged_only: opts.flaggedOnly,
           time_from: opts.timeFrom,
           time_to: opts.timeTo,
+          version_id: opts.versionId,
         },
       }),
       "data",
@@ -2262,6 +2407,7 @@ export class Seclai {
           flagged_only: opts.flaggedOnly,
           time_from: opts.timeFrom,
           time_to: opts.timeTo,
+          version_id: opts.versionId,
         },
       }),
       "data",
@@ -2285,6 +2431,7 @@ export class Seclai {
           step: opts.step,
           time_from: opts.timeFrom,
           time_to: opts.timeTo,
+          version_id: opts.versionId,
         },
       }),
       "data",
@@ -2299,6 +2446,9 @@ export class Seclai {
    * @param opts - Date range. `startDate` and `endDate` together set the range;
    *   `startDate` alone runs from it through today; otherwise the last `days`
    *   days apply (server default 30), and an `endDate` without `startDate` is ignored.
+   *   From `apiVersion` `2026-12-04` a `startDate` after `endDate`, or after today
+   *   (UTC) when `endDate` is omitted, is refused with a 400; earlier versions
+   *   return an all-zero summary.
    */
   async getNonManualEvaluationSummary(
     agentId?: string,
@@ -2347,6 +2497,11 @@ export class Seclai {
    * Sets the Slack connection, `alias` (the name people type after `/seclai`),
    * form, channels, reply visibility and conversation settings. Omitted fields
    * are left unchanged. `input` is deprecated and ignored by the API.
+   *
+   * A change to `form`, `visibility`, `include_invoker_email` or
+   * `notify_failure_after_answer` saves a new version, which
+   * `auto_promote: false`, with an `expected_change_id`, keeps from going live.
+   * The other fields take effect at once whatever `auto_promote` says.
    *
    * @param agentId - Agent identifier.
    * @param triggerId - Trigger identifier.
@@ -3561,6 +3716,7 @@ export class Seclai {
         source_connection_id: opts.sourceConnectionId,
         time_from: opts.timeFrom,
         time_to: opts.timeTo,
+        version_id: opts.versionId,
       },
     })) as AlertListResponse;
   }
@@ -3789,6 +3945,8 @@ export class Seclai {
   /**
    * List all enabled LLM models grouped by provider.
    *
+   * From `apiVersion` `2026-12-05` a model without tool use lists no tools.
+   *
    * @param opts - Optional filters.
    */
   async listModels(
@@ -3886,6 +4044,10 @@ export class Seclai {
 
   /**
    * Create a model playground experiment.
+   *
+   * The API answers 429 with error code `experiment_limit_reached` while 10
+   * experiments (3 on a trial) are pending or running across the account and the
+   * organizations it pays for.
    *
    * @param body - Experiment configuration.
    */
